@@ -15,15 +15,16 @@ Estructura esperada:
         evaluate_best_to_csv.py
         plot_comparison.py
         models/                 <- código de los algoritmos
-            A2C.py  DQN.py  QR-DQN.py  PPO.py
+            A2C.py  DQN.py  QR-DQN.py  PPOMaskable.py  PPO_sinMaskable.py
             results/            <- modelos entrenados (se crea sola)
         logs/                   <- TensorBoard (se crea sola)
         results/                <- CSV y gráficas (se crea sola)
 
 Ejemplos:
-    python main.py --timesteps 50000 --episodes 20     # prueba corta de todo
-    python main.py --timesteps 1000000 --seeds 0 1 2   # experimento completo
-    python main.py --algos ppo dqn --rewards raw       # un subconjunto
+    python main.py --timesteps 50000 --episodes 20 --seeds 0   # prueba corta
+    python main.py --timesteps 1000000                         # completo, 3 semillas (0 1 2)
+    python main.py --algos ppo dqn --rewards raw --obs log2 one_hot   # compara observaciones
+    python main.py --algos ppo ppoplain --rewards raw          # PPO con y sin máscara
 """
 import argparse
 import importlib.util
@@ -46,7 +47,8 @@ ALGORITMOS = {
     "a2c": "A2C.py",
     "dqn": "DQN.py",
     "qrdqn": "QR-DQN.py",
-    "ppo": "PPO.py",      # MaskablePPO
+    "ppo": "PPOMaskable.py",                # MaskablePPO (con máscara)
+    "ppoplain": "PPO_sinMaskable.py",       # PPO normal (sin máscara)
 }
 RECOMPENSAS = ["raw", "combined"]
 
@@ -60,15 +62,16 @@ def cargar_modulo(algoritmo):
     return modulo
 
 
-def construir_plan(algoritmos, recompensas, curriculums, semillas):
+def construir_plan(algoritmos, recompensas, curriculums, semillas, observaciones):
     """Semilla en el bucle exterior: si falta tiempo, queda completa la matriz
     de las primeras semillas (todos los algoritmos y configuraciones)."""
     plan = []
     for semilla in semillas:
-        for curriculum in curriculums:
-            for recompensa in recompensas:
-                for algoritmo in algoritmos:
-                    plan.append((algoritmo, recompensa, curriculum, semilla))
+        for obs in observaciones:
+            for curriculum in curriculums:
+                for recompensa in recompensas:
+                    for algoritmo in algoritmos:
+                        plan.append((algoritmo, recompensa, curriculum, semilla, obs))
     return plan
 
 
@@ -83,12 +86,12 @@ def entrenar_todo(plan, args):
     resultados = []   # (nombre, estado, segundos)
     terminadas = []
 
-    for i, (algoritmo, recompensa, curriculum, semilla) in enumerate(plan, 1):
+    for i, (algoritmo, recompensa, curriculum, semilla, obs) in enumerate(plan, 1):
         if algoritmo not in modulos:
             modulos[algoritmo] = cargar_modulo(algoritmo)
         modulo = modulos[algoritmo]
 
-        nombre = modulo.nombre_ejecucion(recompensa, curriculum, semilla)
+        nombre = modulo.nombre_ejecucion(recompensa, curriculum, semilla, obs)
 
         print("\n" + "#" * 70)
         print(f"# [{i}/{len(plan)}] {nombre}")
@@ -103,6 +106,7 @@ def entrenar_todo(plan, args):
                 curriculum=curriculum,
                 reward_type=recompensa,
                 invalid_penalty=args.invalid_penalty,
+                obs=obs,
             )
             resultados.append((nombre, "ok", time.time() - inicio))
             terminadas.append(nombre)
@@ -123,19 +127,21 @@ def entrenar_todo(plan, args):
 # 2) EVALUACIÓN
 # ============================================================
 
-def evaluar_todo(nombres, episodios):
+def evaluar_todo(nombres, episodios, max_steps):
     """Evalúa los modelos entrenados y guarda los CSV en results/."""
     import evaluate_best_to_csv as ev
 
     print("\n" + "=" * 70)
-    print(f" EVALUACIÓN: {len(nombres)} modelos x {episodios} episodios")
+    print(f" EVALUACIÓN: {len(nombres)} modelos x {episodios} episodios "
+          f"(máx. {max_steps:,} pasos por episodio)")
     print("=" * 70)
 
     filas = []
     for nombre in nombres:
         ruta = os.path.join(CARPETA_MODELOS, nombre)
         print(f"Evaluando {nombre} ...")
-        filas.extend(ev.evaluar_variante(nombre, ruta, episodios))
+        filas.extend(ev.evaluar_variante(nombre, ruta, episodios,
+                                         max_steps=max_steps))
 
     resumen = ev.resumir(filas)
 
@@ -146,13 +152,14 @@ def evaluar_todo(nombres, episodios):
     print(f"CSV resumen:      {ruta_resumen}")
 
     print("\n" + "=" * 90)
-    print(f"{'variante':<40} {'recomp.':>10} {'max_tile':>10} {'gano':>8}")
+    print(f"{'variante':<44} {'recomp.':>10} {'max_tile':>10} {'gano':>8} {'invál.':>8}")
     print("=" * 90)
     for r in sorted(resumen, key=lambda x: x["recompensa_media"], reverse=True):
-        print(f"{r['variante']:<40} "
+        print(f"{r['variante']:<44} "
               f"{r['recompensa_media']:>10.2f} "
               f"{r['max_tile_media']:>10.1f} "
-              f"{r['tasa_ganado'] * 100:>7.1f}%")
+              f"{r['tasa_ganado'] * 100:>7.1f}% "
+              f"{r['pct_invalidos']:>7.1f}%")
     print("=" * 90)
 
     return ruta_resumen, ruta_episodios
@@ -185,22 +192,30 @@ def main():
                         default=list(ALGORITMOS))
     parser.add_argument("--rewards", nargs="+", choices=RECOMPENSAS,
                         default=RECOMPENSAS)
+    parser.add_argument("--obs", nargs="+", choices=["log2", "one_hot"],
+                        default=["log2"],
+                        help="Tipo(s) de observación. Con 'log2 one_hot' se "
+                             "entrena cada configuración con las dos.")
     parser.add_argument("--curriculum", choices=["si", "no", "ambos"],
                         default="ambos")
-    parser.add_argument("--seeds", nargs="+", type=int, default=[0])
+    parser.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2],
+                        help="Semillas de entrenamiento (cada una repite toda la matriz).")
     parser.add_argument("--timesteps", type=int, default=1_000_000,
                         help="Timesteps TOTALES de cada ejecución.")
     parser.add_argument("--eval-freq", type=int, default=50_000,
                         help="Frecuencia de evaluación durante el entrenamiento.")
     parser.add_argument("--episodes", type=int, default=200,
                         help="Episodios de la evaluación final de cada modelo.")
+    parser.add_argument("--eval-max-steps", type=int, default=10_000,
+                        help="Límite de pasos por episodio en la evaluación final "
+                             "(en el entrenamiento es 2000).")
     parser.add_argument("--invalid-penalty", type=float, default=1.0,
                         help="Penalización por movimiento inválido en los "
-                             "algoritmos SIN máscara (A2C, DQN, QR-DQN).")
+                             "algoritmos SIN máscara (A2C, DQN, QR-DQN, ppoplain).")
     args = parser.parse_args()
 
     curriculums = {"si": [True], "no": [False], "ambos": [False, True]}[args.curriculum]
-    plan = construir_plan(args.algos, args.rewards, curriculums, args.seeds)
+    plan = construir_plan(args.algos, args.rewards, curriculums, args.seeds, args.obs)
 
     print("=" * 70)
     print(f" PLAN: {len(plan)} ejecuciones x {args.timesteps:,} timesteps "
@@ -209,6 +224,7 @@ def main():
     print(f"   recompensas: {args.rewards}")
     print(f"   curriculum:  {args.curriculum}")
     print(f"   semillas:    {args.seeds}")
+    print(f"   observación: {args.obs}")
     print("=" * 70)
 
     terminadas = entrenar_todo(plan, args)
@@ -217,7 +233,9 @@ def main():
         print("\nNingún entrenamiento terminó bien: no hay nada que evaluar.")
         return
 
-    ruta_resumen, ruta_episodios = evaluar_todo(terminadas, args.episodes)
+    ruta_resumen, ruta_episodios = evaluar_todo(
+        terminadas, args.episodes, args.eval_max_steps
+    )
     dibujar_todo(ruta_resumen, ruta_episodios)
 
 

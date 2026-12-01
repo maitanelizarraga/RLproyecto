@@ -14,7 +14,8 @@ from enviroment import Game2048Env
 # CREACIÓN DEL ENTORNO
 # ============================================================
 
-def crear_entorno(target_tile=2048, seed=0, reward_type="raw", invalid_penalty=1.0):
+def crear_entorno(target_tile=2048, seed=0, reward_type="raw", invalid_penalty=1.0,
+                  obs="log2"):
     """
     Crea el entorno del 2048 envuelto en Monitor + DummyVecEnv.
 
@@ -32,13 +33,15 @@ def crear_entorno(target_tile=2048, seed=0, reward_type="raw", invalid_penalty=1
         DQN no usa máscara de acciones, así que puede elegir
         movimientos inválidos. Con 0.0 no recibe ninguna señal en contra;
         con un valor positivo se le resta esa cantidad de recompensa.
+    obs : str
+        Tipo de observación del entorno: "log2" (por defecto) o "one_hot".
     """
 
     def _init():
         env = Game2048Env(
             size=4,
             target_tile=target_tile,
-            observation_type="log2",
+            observation_type=obs,
             reward_type=reward_type,
             invalid_penalty=invalid_penalty,
             max_episode_steps=2000,
@@ -56,14 +59,15 @@ def crear_entorno(target_tile=2048, seed=0, reward_type="raw", invalid_penalty=1
 # ENTRENAMIENTO CON / SIN CURRICULUM
 # ============================================================
 
-def nombre_ejecucion(reward_type, curriculum, seed):
+def nombre_ejecucion(reward_type, curriculum, seed, obs="log2"):
     """Nombre único de una ejecución (lo usa también main.py)."""
     modo = "curriculum" if curriculum else "sin_curriculum"
-    return f"dqn_{reward_type}_{modo}_s{seed}"
+    sufijo = "_oh" if obs == "one_hot" else ""   # _oh = observación one_hot
+    return f"dqn_{reward_type}_{modo}{sufijo}_s{seed}"
 
 
 def entrenar(timesteps, eval_freq, seed, curriculum,
-             reward_type="raw", invalid_penalty=1.0):
+             reward_type="raw", invalid_penalty=1.0, obs="log2"):
     """
     Entrena DQN con UN tipo de recompensa de principio a fin,
     opcionalmente con curriculum learning.
@@ -77,7 +81,7 @@ def entrenar(timesteps, eval_freq, seed, curriculum,
     """
 
     # -------- Nombres de ficheros / carpetas --------
-    nombre = nombre_ejecucion(reward_type, curriculum, seed)
+    nombre = nombre_ejecucion(reward_type, curriculum, seed, obs)
 
     os.makedirs("models/results", exist_ok=True)
     os.makedirs("logs", exist_ok=True)
@@ -115,9 +119,9 @@ def entrenar(timesteps, eval_freq, seed, curriculum,
 
         # Entornos de entrenamiento y evaluación (semillas distintas
         # para que la evaluación no sea trivialmente igual al train)
-        env = crear_entorno(objetivo, seed + etapa, reward_type, invalid_penalty)
+        env = crear_entorno(objetivo, seed + etapa, reward_type, invalid_penalty, obs)
         eval_env = crear_entorno(
-            objetivo, seed + 100 + etapa, reward_type, invalid_penalty
+            objetivo, seed + 100 + etapa, reward_type, invalid_penalty, obs
         )
 
         # -------- Crear o reutilizar el modelo --------
@@ -239,6 +243,13 @@ if __name__ == "__main__":
         help="Penalización (valor positivo) por movimiento inválido.",
     )
 
+    parser.add_argument(
+        "--obs",
+        choices=["log2", "one_hot"],
+        default="log2",
+        help="Tipo de observación del entorno.",
+    )
+
     args = parser.parse_args()
 
     entrenar(
@@ -248,4 +259,5 @@ if __name__ == "__main__":
         args.curriculum,
         args.reward,
         args.invalid_penalty,
+        args.obs,
     )

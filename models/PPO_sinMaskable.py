@@ -2,10 +2,10 @@ import argparse
 import os
 
 import gymnasium as gym
+from stable_baselines3.common.callbacks import EvalCallback
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv
-from sb3_contrib import MaskablePPO
-from sb3_contrib.common.maskable.callbacks import MaskableEvalCallback
+from stable_baselines3 import PPO
 
 from enviroment import Game2048Env
 
@@ -14,7 +14,8 @@ from enviroment import Game2048Env
 # CREACIÓN DEL ENTORNO
 # ============================================================
 
-def crear_entorno(target_tile=2048, seed=0, reward_type="raw"):
+def crear_entorno(target_tile=2048, seed=0, reward_type="raw", invalid_penalty=1.0,
+                  obs="log2"):
     """
     Crea el entorno del 2048 envuelto en Monitor + DummyVecEnv.
 
@@ -26,15 +27,23 @@ def crear_entorno(target_tile=2048, seed=0, reward_type="raw"):
     seed : int
         Semilla para reproducibilidad. Se pasa al VecEnv.
     reward_type : str
-        "raw" o "combined". Es el mismo durante todo el entrenamiento.
+        - "combined" en etapas tempranas (shaping fuerte).
+        - "raw" en la etapa final (señal real del juego).
+    invalid_penalty : float
+        PPO (esta versión) no usa máscara de acciones, así que puede elegir
+        movimientos inválidos. Con 0.0 no recibe ninguna señal en contra;
+        con un valor positivo se le resta esa cantidad de recompensa.
+    obs : str
+        Tipo de observación del entorno: "log2" (por defecto) o "one_hot".
     """
 
     def _init():
         env = Game2048Env(
             size=4,
             target_tile=target_tile,
-            observation_type="log2",
+            observation_type=obs,
             reward_type=reward_type,
+            invalid_penalty=invalid_penalty,
             max_episode_steps=2000,
         )
         # Monitor registra recompensas/episodios para TensorBoard y EvalCallback
@@ -50,33 +59,29 @@ def crear_entorno(target_tile=2048, seed=0, reward_type="raw"):
 # ENTRENAMIENTO CON / SIN CURRICULUM
 # ============================================================
 
-def nombre_ejecucion(reward_type, curriculum, seed):
+def nombre_ejecucion(reward_type, curriculum, seed, obs="log2"):
     """Nombre único de una ejecución (lo usa también main.py)."""
     modo = "curriculum" if curriculum else "sin_curriculum"
-    return f"ppo_{reward_type}_{modo}_s{seed}"
+    sufijo = "_oh" if obs == "one_hot" else ""   # _oh = observación one_hot
+    return f"ppoplain_{reward_type}_{modo}{sufijo}_s{seed}"
 
 
 def entrenar(timesteps, eval_freq, seed, curriculum,
-             reward_type="raw", invalid_penalty=0.0):
+             reward_type="raw", invalid_penalty=1.0, obs="log2"):
     """
-    Entrena MaskablePPO con UN tipo de recompensa de principio a fin,
+    Entrena PPO SIN máscara de acciones con UN tipo de recompensa de principio a fin,
     opcionalmente con curriculum learning.
 
     - reward_type: "raw" o "combined"; es el mismo en todas las etapas.
     - curriculum:  si True, el target_tile sube 128 → 512 → 2048;
                    si False, se entrena directamente con 2048.
-    - invalid_penalty: no se usa (MaskablePPO nunca elige movimientos
-                   inválidos); se acepta para que todos los algoritmos
-                   se llamen igual desde main.py.
-
-    Al terminar cada etapa se carga el *mejor* modelo guardado por
-    MaskableEvalCallback, no el último estado (que puede haber
-    empeorado tras el pico). Los logs y el best_model se separan por
-    etapa para poder comparar el progreso en TensorBoard.
+    Misma estructura que PPO.py para que la comparación sea justa.
+    Al terminar cada etapa se carga el mejor modelo guardado por
+    EvalCallback, y los logs y el best_model se separan por etapa.
     """
 
     # -------- Nombres de ficheros / carpetas --------
-    nombre = nombre_ejecucion(reward_type, curriculum, seed)
+    nombre = nombre_ejecucion(reward_type, curriculum, seed, obs)
 
     os.makedirs("models/results", exist_ok=True)
     os.makedirs("logs", exist_ok=True)
@@ -114,13 +119,17 @@ def entrenar(timesteps, eval_freq, seed, curriculum,
 
         # Entornos de entrenamiento y evaluación (semillas distintas
         # para que la evaluación no sea trivialmente igual al train)
-        env = crear_entorno(objetivo, seed + etapa, reward_type)
-        eval_env = crear_entorno(objetivo, seed + 100 + etapa, reward_type)
+        env = crear_entorno(objetivo, seed + etapa, reward_type, invalid_penalty, obs)
+        eval_env = crear_entorno(
+            objetivo, seed + 100 + etapa, reward_type, invalid_penalty, obs
+        )
 
         # -------- Crear o reutilizar el modelo --------
         if modelo is None:
-            # Primera etapa: crear MaskablePPO desde cero
-            modelo = MaskablePPO(
+            # Primera etapa: crear PPO desde cero
+            # Mismos hiperparámetros que PPO.py (MaskablePPO) para que la
+            # única diferencia entre ambos sea la máscara de acciones.
+            modelo = PPO(
                 "MlpPolicy",
                 env,
                 learning_rate=3e-4,
@@ -141,7 +150,7 @@ def entrenar(timesteps, eval_freq, seed, curriculum,
         # -------- Callback de evaluación --------
         # best_model y logs separados por etapa
         best_dir = f"{ruta_modelo}_etapa{etapa}"
-        callback = MaskableEvalCallback(
+        callback = EvalCallback(
             eval_env,
             best_model_save_path=best_dir,
             log_path=f"logs/{nombre}_etapa{etapa}",
@@ -159,13 +168,14 @@ def entrenar(timesteps, eval_freq, seed, curriculum,
         )
 
         # -------- Transferir el MEJOR modelo --------
-        # MaskableEvalCallback guarda el modelo con mayor recompensa media
+        # EvalCallback guarda el modelo con mayor recompensa media
         # de evaluación en best_dir/best_model.zip. Si existe, lo cargamos
         # para la siguiente etapa en lugar de arrastrar el último estado.
         best_path = os.path.join(best_dir, "best_model.zip")
         if os.path.exists(best_path):
             print(f"\n[Etapa {etapa + 1}] Cargando mejor modelo: {best_path}")
-            modelo = MaskablePPO.load(best_path, env=env)
+            modelo = PPO.load(best_path, env=env)
+
         else:
             print(f"\n[Etapa {etapa + 1}] No se encontró best_model, "
                   f"se continúa con el estado actual.")
@@ -185,7 +195,7 @@ def entrenar(timesteps, eval_freq, seed, curriculum,
 if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(
-        description="Entrena MaskablePPO en 2048, con o sin curriculum."
+        description="Entrena PPO sin máscara en 2048, con o sin curriculum."
     )
 
     parser.add_argument(
@@ -199,7 +209,7 @@ if __name__ == "__main__":
         "--eval-freq",
         type=int,
         default=100_000,
-        help="Frecuencia de evaluación del MaskableEvalCallback.",
+        help="Frecuencia de evaluación del EvalCallback.",
     )
 
     parser.add_argument(
@@ -222,6 +232,20 @@ if __name__ == "__main__":
         help="Activa el curriculum (target_tile 128→512→2048).",
     )
 
+    parser.add_argument(
+        "--invalid-penalty",
+        type=float,
+        default=1.0,
+        help="Penalización (valor positivo) por movimiento inválido.",
+    )
+
+    parser.add_argument(
+        "--obs",
+        choices=["log2", "one_hot"],
+        default="log2",
+        help="Tipo de observación del entorno.",
+    )
+
     args = parser.parse_args()
 
     entrenar(
@@ -230,4 +254,6 @@ if __name__ == "__main__":
         args.seed,
         args.curriculum,
         args.reward,
+        args.invalid_penalty,
+        args.obs,
     )

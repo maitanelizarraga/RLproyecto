@@ -18,6 +18,7 @@ En ambos casos, todos los CSVs van a la carpeta results/.
 import argparse
 import csv
 import os
+import re
 import statistics
 import sys
 from typing import List, Tuple
@@ -45,6 +46,10 @@ def cargar_modelo(nombre: str, ruta: str):
         from sb3_contrib import MaskablePPO
         return MaskablePPO.load(ruta, device="auto"), True
 
+    if prefijo == "ppoplain":
+        from stable_baselines3 import PPO
+        return PPO.load(ruta, device="auto"), False
+
     if prefijo == "a2c":
         from stable_baselines3 import A2C
         return A2C.load(ruta, device="auto"), False
@@ -64,14 +69,22 @@ def cargar_modelo(nombre: str, ruta: str):
 # EVALUACIÓN DE UNA VARIANTE
 # ============================================================
 
+def obs_de_nombre(nombre: str) -> str:
+    """El sufijo _oh del nombre indica que se entrenó con observación one_hot."""
+    return "one_hot" if re.search(r"_oh_s\d+$", nombre) else "log2"
+
+
 def evaluar_variante(
     nombre: str,
     ruta: str,
     episodes: int,
     seed: int = 1234,
+    max_steps: int = 10_000,
 ) -> List[dict]:
     """
     Evalúa un modelo durante `episodes` episodios con acción determinista.
+    `max_steps` es el límite de pasos por episodio en evaluación (mucho mayor
+    que en entrenamiento, para no truncar a los agentes que juegan bien).
     Devuelve una lista de diccionarios, una fila por episodio.
 
     Todos evaluamos con target_tile=2048 y reward_type="raw", para que
@@ -83,10 +96,10 @@ def evaluar_variante(
     env = Game2048Env(
         size=4,
         target_tile=2048,
-        observation_type="log2",
+        observation_type=obs_de_nombre(nombre),   # la misma con la que se entrenó
         reward_type="raw",
         invalid_penalty=1.0,
-        max_episode_steps=2000,
+        max_episode_steps=max_steps,
     )
 
     filas = []
@@ -95,6 +108,7 @@ def evaluar_variante(
         done = trunc = False
         total_reward = 0.0
         steps = 0
+        invalidos = 0   # movimientos que no cambian el tablero
 
         while not (done or trunc):
             if es_maskable:
@@ -106,6 +120,8 @@ def evaluar_variante(
             obs, reward, done, trunc, info = env.step(int(action))
             total_reward += float(reward)
             steps += 1
+            if not info.get("valid_move", True):
+                invalidos += 1
 
         max_tile = int(info.get("max_tile", 0))
         filas.append({
@@ -113,6 +129,7 @@ def evaluar_variante(
             "episodio": ep,
             "recompensa": total_reward,
             "pasos": steps,
+            "invalidos": invalidos,
             "max_tile": max_tile,
             # El entorno no devuelve "won" en info: se gana al alcanzar target_tile
             "gano": int(max_tile >= env.target_tile),
@@ -136,6 +153,7 @@ def resumir(filas: List[dict]) -> List[dict]:
     for nombre, grupo in por_var.items():
         recompensas = [g["recompensa"] for g in grupo]
         pasos = [g["pasos"] for g in grupo]
+        invalidos = [g["invalidos"] for g in grupo]
         max_tiles = [g["max_tile"] for g in grupo]
         gano = [g["gano"] for g in grupo]
         puntuacion = [g["puntuacion"] for g in grupo]
@@ -147,6 +165,8 @@ def resumir(filas: List[dict]) -> List[dict]:
             "recompensa_std": statistics.pstdev(recompensas)
                 if len(recompensas) > 1 else 0.0,
             "pasos_media": statistics.mean(pasos),
+            # % de movimientos inválidos sobre el total de pasos jugados
+            "pct_invalidos": 100.0 * sum(invalidos) / max(sum(pasos), 1),
             "max_tile_media": statistics.mean(max_tiles),
             "max_tile_max": max(max_tiles),
             "tasa_ganado": sum(gano) / len(gano),
@@ -166,7 +186,7 @@ def guardar_csv(filas: List[dict], resumen: List[dict],
     os.makedirs(os.path.dirname(ruta_resumen) or ".", exist_ok=True)
 
     campos = ["variante", "episodio", "recompensa", "pasos",
-              "max_tile", "gano", "puntuacion"]
+              "invalidos", "max_tile", "gano", "puntuacion"]
     with open(ruta_episodios, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=campos)
         w.writeheader()
@@ -176,7 +196,7 @@ def guardar_csv(filas: List[dict], resumen: List[dict],
     campos_resumen = [
         "variante", "episodios",
         "recompensa_media", "recompensa_std",
-        "pasos_media", "max_tile_media", "max_tile_max",
+        "pasos_media", "pct_invalidos", "max_tile_media", "max_tile_max",
         "tasa_ganado", "puntuacion_media",
     ]
     with open(ruta_resumen, "w", newline="", encoding="utf-8") as f:
@@ -216,6 +236,8 @@ def main():
                     default=os.path.join(CARPETA_RESULTS, "eval_resumen.csv"),
                     help="CSV resumen.")
     ap.add_argument("--seed", type=int, default=1234)
+    ap.add_argument("--max-steps", type=int, default=10_000,
+                    help="Límite de pasos por episodio en evaluación.")
     args = ap.parse_args()
 
     pares = parsear_variantes(args.variants)
@@ -229,7 +251,8 @@ def main():
             print(f"[AVISO] No existe '{ruta}'. Se omite.", file=sys.stderr)
             continue
         print(f"\nEvaluando {nombre} ...")
-        filas = evaluar_variante(nombre, ruta, args.episodes, args.seed)
+        filas = evaluar_variante(nombre, ruta, args.episodes, args.seed,
+                                 args.max_steps)
         todas.extend(filas)
         print(f"  episodios: {len(filas)}")
 

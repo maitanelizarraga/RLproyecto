@@ -12,18 +12,24 @@ Produce (en results/plots/):
     3.  comparacion_tasa_ganado.png
     4.  comparacion_pasos.png
     5.  boxplot_max_tile.png
-    6.  curva_aprendizaje.png
+    6.  evaluacion_acumulada.png   (media acumulada en la evaluación final)
     7.  heatmap_recompensa.png
     8.  comparacion_por_algoritmo.png
     9.  comparacion_por_curriculum.png
    10.  heatmap_reward_curriculum.png
+   11.  comparacion_invalidos.png    (% de movimientos inválidos)
+   12.  curva_aprendizaje.png        (evolución durante el ENTRENAMIENTO,
+                                     leída de logs/*/evaluations.npz)
 
 Los nombres de las variantes siguen el patrón:
-    {algo}_{reward}_{sin_curriculum|curriculum}_s{seed}
+    {algo}_{reward}_{sin_curriculum|curriculum}[_oh]_s{seed}
+donde _oh indica observación one_hot (en los plots el algoritmo aparece
+como "ppo-oh", etc., para separarlo de la versión log2).
 """
 
 import argparse
 import csv
+import glob
 import os
 import re
 from collections import defaultdict
@@ -65,6 +71,7 @@ def cargar_episodios(ruta: str) -> List[dict]:
                 "episodio": int(row["episodio"]),
                 "recompensa": float(row["recompensa"]),
                 "pasos": int(row["pasos"]),
+                "invalidos": int(row.get("invalidos") or 0),
                 "max_tile": int(row["max_tile"]),
                 "gano": int(row["gano"]),
                 "puntuacion": int(row["puntuacion"]),
@@ -88,6 +95,7 @@ _RE = re.compile(
     r"^(?P<algo>[a-z0-9]+)"
     r"_(?P<reward>raw|combined)"
     r"_(?P<modo>sin_curriculum|curriculum)"
+    r"(?P<oh>_oh)?"
     r"_s(?P<seed>\d+)$"
 )
 
@@ -97,7 +105,7 @@ def parsear_nombre(nombre: str) -> dict:
     if not m:
         return {"algo": "?", "reward": "?", "modo": "?", "seed": 0}
     return {
-        "algo": m.group("algo"),
+        "algo": m.group("algo") + ("-oh" if m.group("oh") else ""),
         "reward": m.group("reward"),
         "modo": m.group("modo"),
         "seed": int(m.group("seed")),
@@ -188,9 +196,9 @@ def plot_boxplot_max_tile(episodios, carpeta):
     _guardar(fig, carpeta, "boxplot_max_tile.png")
 
 
-def plot_curva_aprendizaje(episodios, carpeta):
+def plot_evaluacion_acumulada(episodios, carpeta):
     if not episodios:
-        print("  [skip] sin CSV por episodio para curva")
+        print("  [skip] sin CSV por episodio para la media acumulada")
         return
     por_var: Dict[str, List[float]] = defaultdict(list)
     for e in episodios:
@@ -202,9 +210,80 @@ def plot_curva_aprendizaje(episodios, carpeta):
         ax.plot(acum, label=nombre, linewidth=1.2)
     ax.set_xlabel("Episodio de evaluación")
     ax.set_ylabel("Recompensa media acumulada")
-    ax.set_title("Evolución de la recompensa media durante la evaluación")
+    ax.set_title("Recompensa media acumulada durante la evaluación final")
     ax.grid(alpha=0.3)
     ax.legend(fontsize=6, ncol=3, loc="best")
+    _guardar(fig, carpeta, "evaluacion_acumulada.png")
+
+
+def _curva_etapa_final(nombre, carpeta_logs):
+    """Curva de evaluación (pasos, recompensa media) de la ÚLTIMA etapa de una
+    ejecución, leída de logs/<nombre>_etapaN/evaluations.npz (lo escribe
+    EvalCallback). Solo la última etapa porque es la que se juega con
+    target_tile=2048, así que es comparable entre ejecuciones. El eje x son los
+    pasos dentro de esa etapa. Devuelve None si no hay logs."""
+    rutas = glob.glob(os.path.join(carpeta_logs, f"{nombre}_etapa*", "evaluations.npz"))
+    if not rutas:
+        return None
+
+    def numero_etapa(ruta):
+        return int(re.search(r"_etapa(\d+)$", os.path.basename(os.path.dirname(ruta))).group(1))
+
+    datos = np.load(max(rutas, key=numero_etapa))
+    pasos = np.asarray(datos["timesteps"], dtype=float)
+    medias = np.asarray(datos["results"], dtype=float).mean(axis=1)
+    salto = pasos[1] - pasos[0] if len(pasos) > 1 else pasos[0]
+    return pasos - pasos[0] + salto, medias
+
+
+def plot_curva_aprendizaje(resumen, carpeta, carpeta_logs):
+    """Una fila por modo (sin_curriculum / curriculum) y una columna por reward.
+    Dentro de cada panel, una línea por algoritmo (media entre semillas y banda
+    de ± desviación entre semillas). Rewards distintos NO se mezclan en un panel
+    porque la recompensa de entrenamiento no es comparable entre raw y combined."""
+    algoritmos = sorted({r["algo"] for r in resumen})
+    rewards = sorted({r["reward"] for r in resumen})
+    modos = [m for m in ["sin_curriculum", "curriculum"]
+             if any(r["modo"] == m for r in resumen)]
+    colores = dict(zip(algoritmos, _colores(len(algoritmos))))
+
+    fig, axes = plt.subplots(len(modos), len(rewards), squeeze=False,
+                             figsize=(6 * len(rewards), 4 * len(modos)),
+                             sharex="col")
+    hay_alguna = False
+    for i, modo in enumerate(modos):
+        for j, reward in enumerate(rewards):
+            ax = axes[i][j]
+            ax.set_title(f"{modo} | {reward}", fontsize=10)
+            ax.grid(alpha=0.3)
+            for alg in algoritmos:
+                curvas = [_curva_etapa_final(r["variante"], carpeta_logs)
+                          for r in resumen
+                          if r["algo"] == alg and r["modo"] == modo
+                          and r["reward"] == reward]
+                curvas = [c for c in curvas if c is not None]
+                if not curvas:
+                    continue
+                n = min(len(c[1]) for c in curvas)   # misma longitud en todas
+                x = curvas[0][0][:n]
+                y = np.array([c[1][:n] for c in curvas])
+                ax.plot(x, y.mean(axis=0), label=alg, color=colores[alg], marker="o", markersize=3)
+                if len(curvas) > 1:
+                    ax.fill_between(x, y.mean(axis=0) - y.std(axis=0),
+                                    y.mean(axis=0) + y.std(axis=0),
+                                    color=colores[alg], alpha=0.15)
+                hay_alguna = True
+            if i == len(modos) - 1:
+                ax.set_xlabel("Pasos dentro de la última etapa")
+            if j == 0:
+                ax.set_ylabel("Recompensa media de evaluación")
+            ax.legend(fontsize=7)
+
+    if not hay_alguna:
+        plt.close(fig)
+        print(f"  [skip] no hay evaluations.npz en {carpeta_logs}/")
+        return
+    fig.suptitle("Curvas de aprendizaje (evaluación durante el entrenamiento)")
     _guardar(fig, carpeta, "curva_aprendizaje.png")
 
 
@@ -353,7 +432,8 @@ def plot_heatmap_reward_curriculum(resumen, carpeta):
 # MAIN (modo script)
 # ============================================================
 
-def generar_plots(ruta_resumen: str, ruta_episodios: str, outdir: str):
+def generar_plots(ruta_resumen: str, ruta_episodios: str, outdir: str,
+                  carpeta_logs: str = "logs"):
     """Carga los CSV y genera todas las gráficas en `outdir`."""
     print("Cargando CSVs...")
     resumen = enriquecer(cargar_resumen(ruta_resumen))
@@ -378,11 +458,16 @@ def generar_plots(ruta_resumen: str, ruta_episodios: str, outdir: str):
                         "Duración media de las partidas",
                         outdir, "comparacion_pasos.png", fmt=".1f")
     plot_boxplot_max_tile(episodios, outdir)
-    plot_curva_aprendizaje(episodios, outdir)
+    plot_evaluacion_acumulada(episodios, outdir)
     plot_heatmap_recompensa(resumen, outdir)
     plot_comparacion_por_algoritmo(resumen, outdir)
     plot_comparacion_por_curriculum(resumen, outdir)
     plot_heatmap_reward_curriculum(resumen, outdir)
+    if all("pct_invalidos" in r for r in resumen):
+        plot_barras_metrica(resumen, "pct_invalidos", "% de movimientos inválidos",
+                            "Movimientos inválidos por variante (menor = mejor)",
+                            outdir, "comparacion_invalidos.png", fmt=".1f")
+    plot_curva_aprendizaje(resumen, outdir, carpeta_logs)
 
     print(f"\nListo. Figuras en {outdir}/")
 
@@ -395,11 +480,13 @@ def main():
                     default=os.path.join(CARPETA_RESULTS, "eval_resultados.csv"))
     ap.add_argument("--summary", type=str,
                     default=os.path.join(CARPETA_RESULTS, "eval_resumen.csv"))
+    ap.add_argument("--logs", type=str, default="logs",
+                    help="Carpeta con los logs de entrenamiento (TensorBoard).")
     ap.add_argument("--outdir", type=str,
                     default=os.path.join(CARPETA_RESULTS, "plots"))
     args = ap.parse_args()
 
-    generar_plots(args.summary, args.results, args.outdir)
+    generar_plots(args.summary, args.results, args.outdir, args.logs)
 
 if __name__ == "__main__":
     main()
