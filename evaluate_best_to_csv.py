@@ -30,6 +30,11 @@ from enviroment import Game2048Env
 
 CARPETA_RESULTS = "results"
 
+# Un modelo sin máscara y determinista, si elige un movimiento inválido, vuelve
+# a ver el MISMO tablero (no sale ficha nueva) y repite el mismo movimiento para
+# siempre. Tras tantos inválidos seguidos se da la partida por atascada.
+MAX_INVALIDOS_SEGUIDOS = 100
+
 
 # ============================================================
 # CARGA DE MODELOS SEGÚN PREFIJO
@@ -89,7 +94,10 @@ def evaluar_variante(
 
     Todos evaluamos con target_tile=2048 y reward_type="raw", para que
     la comparación sea justa entre variantes con distinta recompensa de
-    entrenamiento.
+    entrenamiento. En evaluación los movimientos inválidos NO penalizan
+    (invalid_penalty=0), así que "recompensa" es la puntuación de la partida
+    y no depende del límite de pasos. Si un modelo se atasca repitiendo un
+    movimiento inválido, la partida se corta y se marca como atascada.
     """
     modelo, es_maskable = cargar_modelo(nombre, ruta)
 
@@ -98,7 +106,7 @@ def evaluar_variante(
         target_tile=2048,
         observation_type=obs_de_nombre(nombre),   # la misma con la que se entrenó
         reward_type="raw",
-        invalid_penalty=1.0,
+        invalid_penalty=0.0,
         max_episode_steps=max_steps,
     )
 
@@ -109,6 +117,8 @@ def evaluar_variante(
         total_reward = 0.0
         steps = 0
         invalidos = 0   # movimientos que no cambian el tablero
+        seguidos = 0    # inválidos consecutivos (para detectar el atasco)
+        atascado = 0
 
         while not (done or trunc):
             if es_maskable:
@@ -120,8 +130,14 @@ def evaluar_variante(
             obs, reward, done, trunc, info = env.step(int(action))
             total_reward += float(reward)
             steps += 1
-            if not info.get("valid_move", True):
+            if info.get("valid_move", True):
+                seguidos = 0
+            else:
                 invalidos += 1
+                seguidos += 1
+                if seguidos >= MAX_INVALIDOS_SEGUIDOS:
+                    atascado = 1
+                    break
 
         max_tile = int(info.get("max_tile", 0))
         filas.append({
@@ -130,6 +146,7 @@ def evaluar_variante(
             "recompensa": total_reward,
             "pasos": steps,
             "invalidos": invalidos,
+            "atascado": atascado,
             "max_tile": max_tile,
             # El entorno no devuelve "won" en info: se gana al alcanzar target_tile
             "gano": int(max_tile >= env.target_tile),
@@ -154,6 +171,7 @@ def resumir(filas: List[dict]) -> List[dict]:
         recompensas = [g["recompensa"] for g in grupo]
         pasos = [g["pasos"] for g in grupo]
         invalidos = [g["invalidos"] for g in grupo]
+        atascado = [g["atascado"] for g in grupo]
         max_tiles = [g["max_tile"] for g in grupo]
         gano = [g["gano"] for g in grupo]
         puntuacion = [g["puntuacion"] for g in grupo]
@@ -167,6 +185,8 @@ def resumir(filas: List[dict]) -> List[dict]:
             "pasos_media": statistics.mean(pasos),
             # % de movimientos inválidos sobre el total de pasos jugados
             "pct_invalidos": 100.0 * sum(invalidos) / max(sum(pasos), 1),
+            # fracción de partidas que se atascaron repitiendo un movimiento inválido
+            "tasa_atascado": sum(atascado) / len(atascado),
             "max_tile_media": statistics.mean(max_tiles),
             "max_tile_max": max(max_tiles),
             "tasa_ganado": sum(gano) / len(gano),
@@ -186,7 +206,7 @@ def guardar_csv(filas: List[dict], resumen: List[dict],
     os.makedirs(os.path.dirname(ruta_resumen) or ".", exist_ok=True)
 
     campos = ["variante", "episodio", "recompensa", "pasos",
-              "invalidos", "max_tile", "gano", "puntuacion"]
+              "invalidos", "atascado", "max_tile", "gano", "puntuacion"]
     with open(ruta_episodios, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=campos)
         w.writeheader()
@@ -196,7 +216,7 @@ def guardar_csv(filas: List[dict], resumen: List[dict],
     campos_resumen = [
         "variante", "episodios",
         "recompensa_media", "recompensa_std",
-        "pasos_media", "pct_invalidos", "max_tile_media", "max_tile_max",
+        "pasos_media", "pct_invalidos", "tasa_atascado", "max_tile_media", "max_tile_max",
         "tasa_ganado", "puntuacion_media",
     ]
     with open(ruta_resumen, "w", newline="", encoding="utf-8") as f:
@@ -227,8 +247,13 @@ def main():
     )
     ap.add_argument("--episodes", type=int, default=200,
                     help="Episodios de evaluación por variante.")
-    ap.add_argument("--variants", type=str, required=True,
+    ap.add_argument("--variants", type=str, default="",
                     help='Lista "nombre=ruta,nombre=ruta,..."')
+    ap.add_argument("--todos", action="store_true",
+                    help="Evalúa todos los modelos finales de --carpeta "
+                         "(sin entrenar de nuevo).")
+    ap.add_argument("--carpeta", type=str, default="models/results",
+                    help="Carpeta de los modelos para --todos.")
     ap.add_argument("--out", type=str,
                     default=os.path.join(CARPETA_RESULTS, "eval_resultados.csv"),
                     help="CSV por episodio.")
@@ -241,6 +266,14 @@ def main():
     args = ap.parse_args()
 
     pares = parsear_variantes(args.variants)
+    if args.todos:
+        # los modelos finales son <nombre>.zip; las carpetas <nombre>_etapaN no cuentan
+        for fichero in sorted(os.listdir(args.carpeta)):
+            if fichero.endswith(".zip"):
+                nombre = fichero[:-4]
+                pares.append((nombre, os.path.join(args.carpeta, nombre)))
+    if not pares:
+        ap.error("indica --variants o --todos")
     print(f"Variantes a evaluar: {len(pares)}")
     for n, r in pares:
         print(f"  - {n}  ->  {r}")

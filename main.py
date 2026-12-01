@@ -8,6 +8,13 @@ Lanza todo el proyecto desde un solo sitio:
 Cada entrenamiento usa UN tipo de recompensa ("raw" o "combined") de principio
 a fin, con o sin curriculum (target_tile 128 -> 512 -> 2048).
 
+Al ejecutar `python main.py` sin argumentos se hacen DOS fases (ver FASES):
+    general : los 5 algoritmos, 2 recompensas, con/sin curriculum, 3 semillas,
+              1.000.000 de pasos      -> resultados en  results/  y  models/results/
+    largo   : los dos PPO (con y sin máscara) y DQN y QR-DQN, igual pero con
+              5.000.000 de pasos      -> resultados en  largo/results/  y  largo/models/results/
+Cada fase entrena, evalúa y dibuja por separado, así que no se pisan.
+
 Estructura esperada:
     proyecto/
         main.py
@@ -19,10 +26,12 @@ Estructura esperada:
             results/            <- modelos entrenados (se crea sola)
         logs/                   <- TensorBoard (se crea sola)
         results/                <- CSV y gráficas (se crea sola)
+        largo/                  <- lo mismo (models/results, logs, results) para la fase larga
 
 Ejemplos:
-    python main.py --timesteps 50000 --episodes 20 --seeds 0   # prueba corta
-    python main.py --timesteps 1000000                         # completo, 3 semillas (0 1 2)
+    python main.py                                             # las dos fases completas
+    python main.py --fase largo                                # solo la fase larga (PPO, 5M)
+    python main.py --timesteps 50000 --episodes 20 --seeds 0   # prueba corta de TODO (ambas fases)
     python main.py --algos ppo dqn --rewards raw --obs log2 one_hot   # compara observaciones
     python main.py --algos ppo ppoplain --rewards raw          # PPO con y sin máscara
 """
@@ -52,6 +61,17 @@ ALGORITMOS = {
 }
 RECOMPENSAS = ["raw", "combined"]
 
+# Fases que se ejecutan con `python main.py`. Cada una se entrena, se evalúa y se
+# dibuja dentro de su propia carpeta ("." = la carpeta del proyecto).
+FASES = [
+    {"nombre": "general", "carpeta": ".",
+     "algos": ["a2c", "dqn", "qrdqn", "ppo", "ppoplain"],
+     "timesteps": 1_000_000, "eval_freq": 50_000},
+    {"nombre": "largo", "carpeta": "largo",
+     "algos": ["ppo", "ppoplain", "dqn", "qrdqn", "a2c"],
+     "timesteps": 5_000_000, "eval_freq": 250_000},
+]
+
 
 def cargar_modulo(algoritmo):
     """Importa models/<archivo>.py aunque el nombre no sea un identificador válido."""
@@ -79,7 +99,7 @@ def construir_plan(algoritmos, recompensas, curriculums, semillas, observaciones
 # 1) ENTRENAMIENTO
 # ============================================================
 
-def entrenar_todo(plan, args):
+def entrenar_todo(plan, timesteps, eval_freq, invalid_penalty):
     """Entrena cada ejecución del plan. Devuelve la lista de nombres de las
     que han terminado bien."""
     modulos = {}
@@ -100,12 +120,12 @@ def entrenar_todo(plan, args):
         inicio = time.time()
         try:
             modulo.entrenar(
-                timesteps=args.timesteps,
-                eval_freq=args.eval_freq,
+                timesteps=timesteps,
+                eval_freq=eval_freq,
                 seed=semilla,
                 curriculum=curriculum,
                 reward_type=recompensa,
-                invalid_penalty=args.invalid_penalty,
+                invalid_penalty=invalid_penalty,
                 obs=obs,
             )
             resultados.append((nombre, "ok", time.time() - inicio))
@@ -152,14 +172,14 @@ def evaluar_todo(nombres, episodios, max_steps):
     print(f"CSV resumen:      {ruta_resumen}")
 
     print("\n" + "=" * 90)
-    print(f"{'variante':<44} {'recomp.':>10} {'max_tile':>10} {'gano':>8} {'invál.':>8}")
+    print(f"{'variante':<44} {'recomp.':>10} {'max_tile':>10} {'gano':>8} {'atasc.':>8}")
     print("=" * 90)
     for r in sorted(resumen, key=lambda x: x["recompensa_media"], reverse=True):
         print(f"{r['variante']:<44} "
               f"{r['recompensa_media']:>10.2f} "
               f"{r['max_tile_media']:>10.1f} "
               f"{r['tasa_ganado'] * 100:>7.1f}% "
-              f"{r['pct_invalidos']:>7.1f}%")
+              f"{r['tasa_atascado'] * 100:>7.1f}%")
     print("=" * 90)
 
     return ruta_resumen, ruta_episodios
@@ -183,13 +203,35 @@ def dibujar_todo(ruta_resumen, ruta_episodios):
 # MAIN
 # ============================================================
 
+def ejecutar_fase(fase, plan, args, timesteps, eval_freq):
+    """Entrena, evalúa y dibuja UNA fase dentro de su carpeta."""
+    carpeta = os.path.join(RAIZ, fase["carpeta"])
+    os.makedirs(carpeta, exist_ok=True)
+    os.chdir(carpeta)       # models/results, logs y results quedan dentro de la carpeta
+    try:
+        terminadas = entrenar_todo(plan, timesteps, eval_freq, args.invalid_penalty)
+        if not terminadas:
+            print("\nNingún entrenamiento terminó bien: no hay nada que evaluar.")
+            return
+        ruta_resumen, ruta_episodios = evaluar_todo(
+            terminadas, args.episodes, args.eval_max_steps
+        )
+        dibujar_todo(ruta_resumen, ruta_episodios)
+    finally:
+        os.chdir(RAIZ)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Entrena, evalúa y dibuja: todos los algoritmos con ambas "
-                    "recompensas, con y sin curriculum."
+                    "recompensas, con y sin curriculum (fases general y larga)."
     )
+    parser.add_argument("--fase", choices=["todo", "general", "largo"],
+                        default="todo",
+                        help="Qué fase ejecutar (por defecto las dos).")
     parser.add_argument("--algos", nargs="+", choices=list(ALGORITMOS),
-                        default=list(ALGORITMOS))
+                        default=None,
+                        help="Limita los algoritmos (por defecto, los de cada fase).")
     parser.add_argument("--rewards", nargs="+", choices=RECOMPENSAS,
                         default=RECOMPENSAS)
     parser.add_argument("--obs", nargs="+", choices=["log2", "one_hot"],
@@ -200,10 +242,12 @@ def main():
                         default="ambos")
     parser.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2],
                         help="Semillas de entrenamiento (cada una repite toda la matriz).")
-    parser.add_argument("--timesteps", type=int, default=1_000_000,
-                        help="Timesteps TOTALES de cada ejecución.")
-    parser.add_argument("--eval-freq", type=int, default=50_000,
-                        help="Frecuencia de evaluación durante el entrenamiento.")
+    parser.add_argument("--timesteps", type=int, default=None,
+                        help="Timesteps TOTALES de cada ejecución. Si se indica, "
+                             "sustituye al de TODAS las fases (útil para pruebas cortas).")
+    parser.add_argument("--eval-freq", type=int, default=None,
+                        help="Frecuencia de evaluación durante el entrenamiento "
+                             "(por defecto, la de cada fase).")
     parser.add_argument("--episodes", type=int, default=200,
                         help="Episodios de la evaluación final de cada modelo.")
     parser.add_argument("--eval-max-steps", type=int, default=10_000,
@@ -215,28 +259,43 @@ def main():
     args = parser.parse_args()
 
     curriculums = {"si": [True], "no": [False], "ambos": [False, True]}[args.curriculum]
-    plan = construir_plan(args.algos, args.rewards, curriculums, args.seeds, args.obs)
 
-    print("=" * 70)
-    print(f" PLAN: {len(plan)} ejecuciones x {args.timesteps:,} timesteps "
-          f"= {len(plan) * args.timesteps:,} timesteps en total")
-    print(f"   algoritmos:  {args.algos}")
-    print(f"   recompensas: {args.rewards}")
-    print(f"   curriculum:  {args.curriculum}")
-    print(f"   semillas:    {args.seeds}")
-    print(f"   observación: {args.obs}")
-    print("=" * 70)
+    # Preparar el trabajo de cada fase y enseñarlo antes de empezar
+    trabajo = []
+    for fase in FASES:
+        if args.fase not in ("todo", fase["nombre"]):
+            continue
+        algos = [a for a in fase["algos"] if args.algos is None or a in args.algos]
+        if not algos:
+            continue
+        timesteps = args.timesteps or fase["timesteps"]
+        eval_freq = args.eval_freq or fase["eval_freq"]
+        plan = construir_plan(algos, args.rewards, curriculums, args.seeds, args.obs)
+        trabajo.append((fase, plan, timesteps, eval_freq))
 
-    terminadas = entrenar_todo(plan, args)
-
-    if not terminadas:
-        print("\nNingún entrenamiento terminó bien: no hay nada que evaluar.")
+    if not trabajo:
+        print("No hay nada que ejecutar con esos argumentos.")
         return
 
-    ruta_resumen, ruta_episodios = evaluar_todo(
-        terminadas, args.episodes, args.eval_max_steps
-    )
-    dibujar_todo(ruta_resumen, ruta_episodios)
+    print("=" * 70)
+    total = 0
+    for fase, plan, timesteps, eval_freq in trabajo:
+        pasos = len(plan) * timesteps
+        total += pasos
+        algos = sorted({p[0] for p in plan}, key=list(ALGORITMOS).index)
+        print(f" FASE '{fase['nombre']}': {len(plan)} ejecuciones x {timesteps:,} "
+              f"timesteps = {pasos:,}   (carpeta: {fase['carpeta']}/)")
+        print(f"     algoritmos: {algos}")
+    print(f" TOTAL: {total:,} timesteps")
+    print(f"   recompensas: {args.rewards}   curriculum: {args.curriculum}")
+    print(f"   semillas:    {args.seeds}   observación: {args.obs}")
+    print("=" * 70)
+
+    for fase, plan, timesteps, eval_freq in trabajo:
+        print("\n" + "#" * 70)
+        print(f"# FASE '{fase['nombre']}'")
+        print("#" * 70)
+        ejecutar_fase(fase, plan, args, timesteps, eval_freq)
 
 
 if __name__ == "__main__":
