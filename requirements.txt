@@ -1,0 +1,8 @@
+gymnasium
+numpy
+torch
+stable-baselines3
+sb3-contrib
+tensorboard
+matplotlib
+pillow
