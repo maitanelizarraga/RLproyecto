@@ -8,12 +8,18 @@ Lanza todo el proyecto desde un solo sitio:
 Cada entrenamiento usa UN tipo de recompensa ("raw" o "combined") de principio
 a fin, con o sin curriculum (target_tile 128 -> 512 -> 2048).
 
-Al ejecutar `python main.py` sin argumentos se hacen DOS fases (ver FASES):
-    general : los 5 algoritmos, 2 recompensas, con/sin curriculum, 3 semillas,
+Fases (ver FASES). Cada una entrena, evalúa y dibuja en su propia carpeta, así que
+no se pisan. `python main.py` sin argumentos ejecuta solo la fase "mascara":
+    mascara : A2C, DQN, QR-DQN y PPO, cada uno SIN y CON máscara de acciones inválidas
+              (8 variantes), recompensa raw, con y sin curriculum, 3 semillas,
+              1.000.000 de pasos      -> resultados en  mascara/results/  y  mascara/models/results/
+    general : (ya ejecutada) los 5 algoritmos, 2 recompensas, con/sin curriculum, 3 semillas,
               1.000.000 de pasos      -> resultados en  results/  y  models/results/
-    largo   : los dos PPO (con y sin máscara) y DQN y QR-DQN, igual pero con
-              5.000.000 de pasos      -> resultados en  largo/results/  y  largo/models/results/
-Cada fase entrena, evalúa y dibuja por separado, así que no se pisan.
+    largo   : (ya ejecutada) 5.000.000 de pasos -> resultados en  largo/results/
+Las dos últimas se lanzan con `--fase general` / `--fase largo` (o `--fase todo` para las tres).
+
+Nombres de las variantes: a2c, dqn, qrdqn, ppoplain = SIN máscara;
+a2cmask, dqnmask, qrdqnmask, ppo = CON máscara (ppo es MaskablePPO). Detalles en mascara.py.
 
 Estructura esperada:
     proyecto/
@@ -23,15 +29,16 @@ Estructura esperada:
         plot_comparison.py
         models/                 <- código de los algoritmos
             A2C.py  DQN.py  QR-DQN.py  PPOMaskable.py  PPO_sinMaskable.py
+        mascara.py              <- máscara para A2C/DQN/QR-DQN y configuración de PPO del paper
             results/            <- modelos entrenados (se crea sola)
         logs/                   <- TensorBoard (se crea sola)
         results/                <- CSV y gráficas (se crea sola)
         largo/                  <- lo mismo (models/results, logs, results) para la fase larga
 
 Ejemplos:
-    python main.py                                             # las dos fases completas
-    python main.py --fase largo                                # solo la fase larga (PPO, 5M)
-    python main.py --timesteps 50000 --episodes 20 --seeds 0   # prueba corta de TODO (ambas fases)
+    python main.py                                             # fase "mascara" completa (48 modelos)
+    python main.py --fase largo                                # solo la fase larga
+    python main.py --timesteps 50000 --episodes 20 --seeds 0   # prueba corta de la fase "mascara"
     python main.py --algos ppo dqn --rewards raw --obs log2 one_hot   # compara observaciones
     python main.py --algos ppo ppoplain --rewards raw          # PPO con y sin máscara
 """
@@ -51,32 +58,43 @@ CARPETA_ALGORITMOS = "models"            # aquí está el código de los algorit
 CARPETA_MODELOS = "models/results"       # aquí se guardan los modelos entrenados
 CARPETA_RESULTS = "results"              # CSV y gráficas
 
-# nombre corto -> archivo (QR-DQN.py lleva guion, así que se carga por ruta)
+# nombre corto -> (archivo, argumentos extra). QR-DQN.py lleva guion, así que se
+# carga por ruta. "mascara": True = versión con máscara de acciones inválidas.
 ALGORITMOS = {
-    "a2c": "A2C.py",
-    "dqn": "DQN.py",
-    "qrdqn": "QR-DQN.py",
-    "ppo": "PPOMaskable.py",                # MaskablePPO (con máscara)
-    "ppoplain": "PPO_sinMaskable.py",       # PPO normal (sin máscara)
+    "a2c": ("A2C.py", {}),
+    "a2cmask": ("A2C.py", {"mascara": True}),
+    "dqn": ("DQN.py", {}),
+    "dqnmask": ("DQN.py", {"mascara": True}),
+    "qrdqn": ("QR-DQN.py", {}),
+    "qrdqnmask": ("QR-DQN.py", {"mascara": True}),
+    "ppoplain": ("PPO_sinMaskable.py", {}),    # PPO normal (sin máscara)
+    "ppo": ("PPOMaskable.py", {}),             # MaskablePPO (con máscara)
 }
+ALGOS_PPO = ("ppo", "ppoplain")                # aceptan --ppo-config
 RECOMPENSAS = ["raw", "combined"]
 
 # Fases que se ejecutan con `python main.py`. Cada una se entrena, se evalúa y se
 # dibuja dentro de su propia carpeta ("." = la carpeta del proyecto).
 FASES = [
+    {"nombre": "mascara", "carpeta": "mascara",
+     "algos": ["a2c", "a2cmask", "dqn", "dqnmask", "qrdqn", "qrdqnmask", "ppoplain", "ppo"],
+     "rewards": ["raw"],
+     "timesteps": 1_000_000, "eval_freq": 50_000},
     {"nombre": "general", "carpeta": ".",
      "algos": ["a2c", "dqn", "qrdqn", "ppo", "ppoplain"],
      "timesteps": 1_000_000, "eval_freq": 50_000},
     {"nombre": "largo", "carpeta": "largo",
-     "algos": ["ppo", "ppoplain", "dqn", "qrdqn", "a2c"],
+     "algos": ["ppo", "ppoplain", "dqn", "qrdqn"],
      "timesteps": 5_000_000, "eval_freq": 250_000},
 ]
 
 
 def cargar_modulo(algoritmo):
     """Importa models/<archivo>.py aunque el nombre no sea un identificador válido."""
-    ruta = os.path.join(RAIZ, CARPETA_ALGORITMOS, ALGORITMOS[algoritmo])
-    spec = importlib.util.spec_from_file_location(f"algo_{algoritmo}", ruta)
+    archivo = ALGORITMOS[algoritmo][0]
+    ruta = os.path.join(RAIZ, CARPETA_ALGORITMOS, archivo)
+    spec = importlib.util.spec_from_file_location(
+        "algo_" + os.path.splitext(archivo)[0], ruta)
     modulo = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(modulo)
     return modulo
@@ -99,7 +117,8 @@ def construir_plan(algoritmos, recompensas, curriculums, semillas, observaciones
 # 1) ENTRENAMIENTO
 # ============================================================
 
-def entrenar_todo(plan, timesteps, eval_freq, invalid_penalty):
+def entrenar_todo(plan, timesteps, eval_freq, invalid_penalty, ppo_config="paper",
+                  rehacer=False):
     """Entrena cada ejecución del plan. Devuelve la lista de nombres de las
     que han terminado bien."""
     modulos = {}
@@ -107,15 +126,25 @@ def entrenar_todo(plan, timesteps, eval_freq, invalid_penalty):
     terminadas = []
 
     for i, (algoritmo, recompensa, curriculum, semilla, obs) in enumerate(plan, 1):
-        if algoritmo not in modulos:
-            modulos[algoritmo] = cargar_modulo(algoritmo)
-        modulo = modulos[algoritmo]
+        archivo, extra = ALGORITMOS[algoritmo]
+        if archivo not in modulos:
+            modulos[archivo] = cargar_modulo(algoritmo)
+        modulo = modulos[archivo]
 
-        nombre = modulo.nombre_ejecucion(recompensa, curriculum, semilla, obs)
+        nombre = modulo.nombre_ejecucion(recompensa, curriculum, semilla, obs, **extra)
+        if algoritmo in ALGOS_PPO:
+            extra = {**extra, "config": ppo_config}
 
         print("\n" + "#" * 70)
         print(f"# [{i}/{len(plan)}] {nombre}")
         print("#" * 70)
+
+        # Si el modelo final ya existe en esta fase, no se vuelve a entrenar
+        if not rehacer and os.path.exists(os.path.join(CARPETA_MODELOS, nombre + ".zip")):
+            print("  Ya existe models/results/" + nombre + ".zip -> se salta el entrenamiento.")
+            resultados.append((nombre, "existe", 0.0))
+            terminadas.append(nombre)
+            continue
 
         inicio = time.time()
         try:
@@ -127,6 +156,7 @@ def entrenar_todo(plan, timesteps, eval_freq, invalid_penalty):
                 reward_type=recompensa,
                 invalid_penalty=invalid_penalty,
                 obs=obs,
+                **extra,
             )
             resultados.append((nombre, "ok", time.time() - inicio))
             terminadas.append(nombre)
@@ -209,7 +239,8 @@ def ejecutar_fase(fase, plan, args, timesteps, eval_freq):
     os.makedirs(carpeta, exist_ok=True)
     os.chdir(carpeta)       # models/results, logs y results quedan dentro de la carpeta
     try:
-        terminadas = entrenar_todo(plan, timesteps, eval_freq, args.invalid_penalty)
+        terminadas = entrenar_todo(plan, timesteps, eval_freq, args.invalid_penalty,
+                                   args.ppo_config, args.rehacer)
         if not terminadas:
             print("\nNingún entrenamiento terminó bien: no hay nada que evaluar.")
             return
@@ -226,14 +257,16 @@ def main():
         description="Entrena, evalúa y dibuja: todos los algoritmos con ambas "
                     "recompensas, con y sin curriculum (fases general y larga)."
     )
-    parser.add_argument("--fase", choices=["todo", "general", "largo"],
-                        default="todo",
-                        help="Qué fase ejecutar (por defecto las dos).")
+    parser.add_argument("--fase", choices=["todo", "mascara", "general", "largo"],
+                        default="mascara",
+                        help="Qué fase ejecutar (por defecto 'mascara'; 'todo' = las tres).")
     parser.add_argument("--algos", nargs="+", choices=list(ALGORITMOS),
                         default=None,
                         help="Limita los algoritmos (por defecto, los de cada fase).")
     parser.add_argument("--rewards", nargs="+", choices=RECOMPENSAS,
-                        default=RECOMPENSAS)
+                        default=None,
+                        help="Recompensa(s). Por defecto, las de cada fase "
+                             "(raw en 'mascara', raw y combined en las demás).")
     parser.add_argument("--obs", nargs="+", choices=["log2", "one_hot"],
                         default=["log2"],
                         help="Tipo(s) de observación. Con 'log2 one_hot' se "
@@ -255,7 +288,13 @@ def main():
                              "(en el entrenamiento es 2000).")
     parser.add_argument("--invalid-penalty", type=float, default=1.0,
                         help="Penalización por movimiento inválido en los "
-                             "algoritmos SIN máscara (A2C, DQN, QR-DQN, ppoplain).")
+                             "algoritmos SIN máscara (a2c, dqn, qrdqn, ppoplain).")
+    parser.add_argument("--rehacer", action="store_true",
+                        help="Vuelve a entrenar aunque el modelo ya exista (por defecto "
+                             "se salta lo que ya está entrenado en la carpeta de la fase).")
+    parser.add_argument("--ppo-config", choices=["paper", "anterior"], default="paper",
+                        help="Hiperparámetros de los dos PPO: los del paper de Huang y "
+                             "Ontañón (por defecto) o los de las fases anteriores.")
     args = parser.parse_args()
 
     curriculums = {"si": [True], "no": [False], "ambos": [False, True]}[args.curriculum]
@@ -263,14 +302,17 @@ def main():
     # Preparar el trabajo de cada fase y enseñarlo antes de empezar
     trabajo = []
     for fase in FASES:
-        if args.fase not in ("todo", fase["nombre"]):
+        if args.fase == "todo" or args.fase == fase["nombre"]:
+            pass
+        else:
             continue
         algos = [a for a in fase["algos"] if args.algos is None or a in args.algos]
         if not algos:
             continue
         timesteps = args.timesteps or fase["timesteps"]
         eval_freq = args.eval_freq or fase["eval_freq"]
-        plan = construir_plan(algos, args.rewards, curriculums, args.seeds, args.obs)
+        recompensas = args.rewards or fase.get("rewards", RECOMPENSAS)
+        plan = construir_plan(algos, recompensas, curriculums, args.seeds, args.obs)
         trabajo.append((fase, plan, timesteps, eval_freq))
 
     if not trabajo:
@@ -287,7 +329,8 @@ def main():
               f"timesteps = {pasos:,}   (carpeta: {fase['carpeta']}/)")
         print(f"     algoritmos: {algos}")
     print(f" TOTAL: {total:,} timesteps")
-    print(f"   recompensas: {args.rewards}   curriculum: {args.curriculum}")
+    print(f"   recompensas: {args.rewards or 'las de cada fase'}   curriculum: {args.curriculum}")
+    print(f"   PPO: configuración '{args.ppo_config}'")
     print(f"   semillas:    {args.seeds}   observación: {args.obs}")
     print("=" * 70)
 
