@@ -34,7 +34,8 @@ import numpy as np
 CARPETA_RESULTS = "results"
 
 # Orden en el que se dibujan los algoritmos (los -oh van justo después)
-ORDEN_ALGOS = ["a2c", "dqn", "qrdqn", "ppoplain", "ppo"]
+# "...mask" = versión con máscara de acciones; "ppo" es MaskablePPO y "ppoplain" PPO sin máscara
+ORDEN_ALGOS = ["a2c", "a2cmask", "dqn", "dqnmask", "qrdqn", "qrdqnmask", "ppoplain", "ppo"]
 ORDEN_REWARDS = ["raw", "combined"]
 MODOS = ["sin_curriculum", "curriculum"]
 

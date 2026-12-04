@@ -6,6 +6,10 @@ from stable_baselines3.common.callbacks import EvalCallback
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv
 from stable_baselines3 import A2C
+from sb3_contrib import MaskablePPO
+from sb3_contrib.common.maskable.callbacks import MaskableEvalCallback
+
+from mascara import hiperparametros_a2c_mascara
 
 from enviroment import Game2048Env
 
@@ -59,15 +63,16 @@ def crear_entorno(target_tile=2048, seed=0, reward_type="raw", invalid_penalty=1
 # ENTRENAMIENTO CON / SIN CURRICULUM
 # ============================================================
 
-def nombre_ejecucion(reward_type, curriculum, seed, obs="log2"):
+def nombre_ejecucion(reward_type, curriculum, seed, obs="log2", mascara=False):
     """Nombre único de una ejecución (lo usa también main.py)."""
     modo = "curriculum" if curriculum else "sin_curriculum"
     sufijo = "_oh" if obs == "one_hot" else ""   # _oh = observación one_hot
-    return f"a2c_{reward_type}_{modo}{sufijo}_s{seed}"
+    base = "a2cmask" if mascara else "a2c"   # mask = con máscara de acciones
+    return f"{base}_{reward_type}_{modo}{sufijo}_s{seed}"
 
 
 def entrenar(timesteps, eval_freq, seed, curriculum,
-             reward_type="raw", invalid_penalty=1.0, obs="log2"):
+             reward_type="raw", invalid_penalty=1.0, obs="log2", mascara=False):
     """
     Entrena A2C con UN tipo de recompensa de principio a fin,
     opcionalmente con curriculum learning.
@@ -81,7 +86,7 @@ def entrenar(timesteps, eval_freq, seed, curriculum,
     """
 
     # -------- Nombres de ficheros / carpetas --------
-    nombre = nombre_ejecucion(reward_type, curriculum, seed, obs)
+    nombre = nombre_ejecucion(reward_type, curriculum, seed, obs, mascara)
 
     os.makedirs("models/results", exist_ok=True)
     os.makedirs("logs", exist_ok=True)
@@ -105,6 +110,7 @@ def entrenar(timesteps, eval_freq, seed, curriculum,
     pasos_etapa[-1] += timesteps % len(etapas)  # resto a la última
 
     modelo = None
+    Clase = MaskablePPO if mascara else A2C   # con máscara: MaskablePPO configurado como A2C
 
     # -------- Bucle de etapas --------
     for etapa, ((objetivo, reward_type), pasos) in enumerate(
@@ -127,19 +133,31 @@ def entrenar(timesteps, eval_freq, seed, curriculum,
         # -------- Crear o reutilizar el modelo --------
         if modelo is None:
             # Primera etapa: crear A2C desde cero
-            modelo = A2C(
-                "MlpPolicy",
-                env,
-                learning_rate=7e-4,
-                n_steps=32,
-                gamma=0.99,
-                gae_lambda=0.95,
-                ent_coef=0.01,       # algo de exploración
-                vf_coef=0.5,
-                verbose=1,
-                seed=seed,
-                tensorboard_log="logs/",
-            )
+            if mascara:
+                # A2C con máscara = MaskablePPO que hace un único paso de gradiente
+                # por tanda (ver mascara.hiperparametros_a2c_mascara)
+                modelo = MaskablePPO(
+                    "MlpPolicy",
+                    env,
+                    **hiperparametros_a2c_mascara(),
+                    verbose=1,
+                    seed=seed,
+                    tensorboard_log="logs/",
+                )
+            else:
+                modelo = A2C(
+                    "MlpPolicy",
+                    env,
+                    learning_rate=7e-4,
+                    n_steps=32,
+                    gamma=0.99,
+                    gae_lambda=0.95,
+                    ent_coef=0.01,       # algo de exploración
+                    vf_coef=0.5,
+                    verbose=1,
+                    seed=seed,
+                    tensorboard_log="logs/",
+                )
         else:
             # Etapas siguientes: conservar pesos, cambiar entorno
             modelo.set_env(env)
@@ -147,7 +165,7 @@ def entrenar(timesteps, eval_freq, seed, curriculum,
         # -------- Callback de evaluación --------
         # best_model y logs separados por etapa
         best_dir = f"{ruta_modelo}_etapa{etapa}"
-        callback = EvalCallback(
+        callback = (MaskableEvalCallback if mascara else EvalCallback)(
             eval_env,
             best_model_save_path=best_dir,
             log_path=f"logs/{nombre}_etapa{etapa}",
@@ -171,7 +189,7 @@ def entrenar(timesteps, eval_freq, seed, curriculum,
         best_path = os.path.join(best_dir, "best_model.zip")
         if os.path.exists(best_path):
             print(f"\n[Etapa {etapa + 1}] Cargando mejor modelo: {best_path}")
-            modelo = A2C.load(best_path, env=env)
+            modelo = Clase.load(best_path, env=env)
 
         else:
             print(f"\n[Etapa {etapa + 1}] No se encontró best_model, "
@@ -243,6 +261,12 @@ if __name__ == "__main__":
         help="Tipo de observación del entorno.",
     )
 
+    parser.add_argument(
+        "--mascara",
+        action="store_true",
+        help="Entrena la versión con máscara de acciones inválidas.",
+    )
+
     args = parser.parse_args()
 
     entrenar(
@@ -253,4 +277,5 @@ if __name__ == "__main__":
         args.reward,
         args.invalid_penalty,
         args.obs,
+        mascara=args.mascara,
     )

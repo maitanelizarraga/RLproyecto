@@ -8,13 +8,15 @@ from sb3_contrib import MaskablePPO
 from sb3_contrib.common.maskable.callbacks import MaskableEvalCallback
 
 from enviroment import Game2048Env
+from mascara import hiperparametros_ppo, escalar_recompensa
 
 
 # ============================================================
 # CREACIÓN DEL ENTORNO
 # ============================================================
 
-def crear_entorno(target_tile=2048, seed=0, reward_type="raw", obs="log2"):
+def crear_entorno(target_tile=2048, seed=0, reward_type="raw", obs="log2",
+                  escalar=False):
     """
     Crea el entorno del 2048 envuelto en Monitor + DummyVecEnv.
 
@@ -29,6 +31,9 @@ def crear_entorno(target_tile=2048, seed=0, reward_type="raw", obs="log2"):
         "raw" o "combined". Es el mismo durante todo el entrenamiento.
     obs : str
         Tipo de observación del entorno: "log2" (por defecto) o "one_hot".
+    escalar : bool
+        Escala la recompensa como en el paper (solo para el entorno de
+        entrenamiento; ver mascara.escalar_recompensa).
     """
 
     def _init():
@@ -41,6 +46,8 @@ def crear_entorno(target_tile=2048, seed=0, reward_type="raw", obs="log2"):
         )
         # Monitor registra recompensas/episodios para TensorBoard y EvalCallback
         env = Monitor(env)
+        if escalar:
+            env = escalar_recompensa(env)
         return env
 
     entorno = DummyVecEnv([_init])
@@ -60,7 +67,7 @@ def nombre_ejecucion(reward_type, curriculum, seed, obs="log2"):
 
 
 def entrenar(timesteps, eval_freq, seed, curriculum,
-             reward_type="raw", invalid_penalty=0.0, obs="log2"):
+             reward_type="raw", invalid_penalty=0.0, obs="log2", config="paper"):
     """
     Entrena MaskablePPO con UN tipo de recompensa de principio a fin,
     opcionalmente con curriculum learning.
@@ -117,7 +124,8 @@ def entrenar(timesteps, eval_freq, seed, curriculum,
 
         # Entornos de entrenamiento y evaluación (semillas distintas
         # para que la evaluación no sea trivialmente igual al train)
-        env = crear_entorno(objetivo, seed + etapa, reward_type, obs=obs)
+        env = crear_entorno(objetivo, seed + etapa, reward_type, obs=obs,
+                            escalar=(config == "paper"))
         eval_env = crear_entorno(objetivo, seed + 100 + etapa, reward_type, obs=obs)
 
         # -------- Crear o reutilizar el modelo --------
@@ -126,13 +134,7 @@ def entrenar(timesteps, eval_freq, seed, curriculum,
             modelo = MaskablePPO(
                 "MlpPolicy",
                 env,
-                learning_rate=3e-4,
-                n_steps=2048,
-                batch_size=256,
-                n_epochs=10,
-                gamma=0.99,
-                gae_lambda=0.95,
-                ent_coef=0.01,       # algo de exploración
+                **hiperparametros_ppo(config),   # ver mascara.py
                 verbose=1,
                 seed=seed,
                 tensorboard_log="logs/",
@@ -232,6 +234,14 @@ if __name__ == "__main__":
         help="Tipo de observación del entorno.",
     )
 
+    parser.add_argument(
+        "--config",
+        choices=["paper", "anterior"],
+        default="paper",
+        help="Hiperparámetros de PPO: los del paper de Huang y Ontañón "
+             "(por defecto) o los de las fases anteriores.",
+    )
+
     args = parser.parse_args()
 
     entrenar(
@@ -241,4 +251,5 @@ if __name__ == "__main__":
         args.curriculum,
         args.reward,
         obs=args.obs,
+        config=args.config,
     )

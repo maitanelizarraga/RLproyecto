@@ -43,7 +43,8 @@ MAX_INVALIDOS_SEGUIDOS = 100
 def cargar_modelo(nombre: str, ruta: str):
     """
     Carga el modelo adecuado según el prefijo del nombre de la variante.
-    Devuelve (modelo, es_maskable).
+    Devuelve (modelo, pasar_mascara): si es True, hay que darle la máscara de
+    acciones a predict(); si es False, el modelo no la necesita (o la calcula él).
     """
     prefijo = nombre.split("_")[0].lower()
 
@@ -66,6 +67,21 @@ def cargar_modelo(nombre: str, ruta: str):
     if prefijo == "qrdqn":
         from sb3_contrib import QRDQN
         return QRDQN.load(ruta, device="auto"), False
+
+    # Versiones con máscara de acciones (ver mascara.py). A2C con máscara es un
+    # MaskablePPO (se le pasa la máscara al predecir); DQN y QR-DQN con máscara la
+    # calculan ellos mismos a partir del tablero.
+    if prefijo == "a2cmask":
+        from sb3_contrib import MaskablePPO
+        return MaskablePPO.load(ruta, device="auto"), True
+
+    if prefijo == "dqnmask":
+        from mascara import DQNMascara
+        return DQNMascara.load(ruta, device="auto"), False
+
+    if prefijo == "qrdqnmask":
+        from mascara import QRDQNMascara
+        return QRDQNMascara.load(ruta, device="auto"), False
 
     raise ValueError(f"Algoritmo desconocido en variante '{nombre}'")
 

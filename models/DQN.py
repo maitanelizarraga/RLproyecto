@@ -7,6 +7,8 @@ from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv
 from stable_baselines3 import DQN
 
+from mascara import DQNMascara, PoliticaDQNMascara
+
 from enviroment import Game2048Env
 
 
@@ -59,15 +61,16 @@ def crear_entorno(target_tile=2048, seed=0, reward_type="raw", invalid_penalty=1
 # ENTRENAMIENTO CON / SIN CURRICULUM
 # ============================================================
 
-def nombre_ejecucion(reward_type, curriculum, seed, obs="log2"):
+def nombre_ejecucion(reward_type, curriculum, seed, obs="log2", mascara=False):
     """Nombre único de una ejecución (lo usa también main.py)."""
     modo = "curriculum" if curriculum else "sin_curriculum"
     sufijo = "_oh" if obs == "one_hot" else ""   # _oh = observación one_hot
-    return f"dqn_{reward_type}_{modo}{sufijo}_s{seed}"
+    base = "dqnmask" if mascara else "dqn"   # mask = con máscara de acciones
+    return f"{base}_{reward_type}_{modo}{sufijo}_s{seed}"
 
 
 def entrenar(timesteps, eval_freq, seed, curriculum,
-             reward_type="raw", invalid_penalty=1.0, obs="log2"):
+             reward_type="raw", invalid_penalty=1.0, obs="log2", mascara=False):
     """
     Entrena DQN con UN tipo de recompensa de principio a fin,
     opcionalmente con curriculum learning.
@@ -81,7 +84,7 @@ def entrenar(timesteps, eval_freq, seed, curriculum,
     """
 
     # -------- Nombres de ficheros / carpetas --------
-    nombre = nombre_ejecucion(reward_type, curriculum, seed, obs)
+    nombre = nombre_ejecucion(reward_type, curriculum, seed, obs, mascara)
 
     os.makedirs("models/results", exist_ok=True)
     os.makedirs("logs", exist_ok=True)
@@ -105,6 +108,7 @@ def entrenar(timesteps, eval_freq, seed, curriculum,
     pasos_etapa[-1] += timesteps % len(etapas)  # resto a la última
 
     modelo = None
+    Clase = DQNMascara if mascara else DQN   # con máscara: ver mascara.py
 
     # -------- Bucle de etapas --------
     for etapa, ((objetivo, reward_type), pasos) in enumerate(
@@ -127,8 +131,8 @@ def entrenar(timesteps, eval_freq, seed, curriculum,
         # -------- Crear o reutilizar el modelo --------
         if modelo is None:
             # Primera etapa: crear DQN desde cero
-            modelo = DQN(
-                "MlpPolicy",
+            modelo = Clase(
+                PoliticaDQNMascara if mascara else "MlpPolicy",
                 env,
                 learning_rate=1e-4,
                 buffer_size=100_000,
@@ -175,7 +179,7 @@ def entrenar(timesteps, eval_freq, seed, curriculum,
         best_path = os.path.join(best_dir, "best_model.zip")
         if os.path.exists(best_path):
             print(f"\n[Etapa {etapa + 1}] Cargando mejor modelo: {best_path}")
-            modelo = DQN.load(best_path, env=env)
+            modelo = Clase.load(best_path, env=env)
             # El replay buffer no se guarda en best_model.zip, así que el
             # buffer del modelo cargado está vacío. Se vuelve a llenar
             # antes de empezar a actualizar la red.
@@ -250,6 +254,12 @@ if __name__ == "__main__":
         help="Tipo de observación del entorno.",
     )
 
+    parser.add_argument(
+        "--mascara",
+        action="store_true",
+        help="Entrena la versión con máscara de acciones inválidas.",
+    )
+
     args = parser.parse_args()
 
     entrenar(
@@ -260,4 +270,5 @@ if __name__ == "__main__":
         args.reward,
         args.invalid_penalty,
         args.obs,
+        mascara=args.mascara,
     )
