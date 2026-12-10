@@ -9,14 +9,15 @@ Cada entrenamiento usa UN tipo de recompensa ("raw" o "combined") de principio
 a fin, con o sin curriculum (target_tile 128 -> 512 -> 2048).
 
 Fases (ver FASES). Cada una entrena, evalúa y dibuja en su propia carpeta, así que
-no se pisan. `python main.py` sin argumentos ejecuta solo la fase "mascara":
-    mascara : A2C, DQN, QR-DQN y PPO, cada uno SIN y CON máscara de acciones inválidas
+no se pisan. `python main.py` sin argumentos ejecuta solo la fase "mascara_larga":
+    mascara_larga : A2C, DQN, QR-DQN y PPO, cada uno SIN y CON máscara de acciones inválidas
               (8 variantes), recompensa raw, con y sin curriculum, 3 semillas,
-              1.000.000 de pasos      -> resultados en  mascara/results/  y  mascara/models/results/
+              5.000.000 de pasos      -> resultados en  mascara_larga/results/  y  mascara_larga/models/results/
+    mascara : lo mismo con 1.000.000 de pasos (más rápida)  -> mascara/
     general : (ya ejecutada) los 5 algoritmos, 2 recompensas, con/sin curriculum, 3 semillas,
               1.000.000 de pasos      -> resultados en  results/  y  models/results/
     largo   : (ya ejecutada) 5.000.000 de pasos -> resultados en  largo/results/
-Las dos últimas se lanzan con `--fase general` / `--fase largo` (o `--fase todo` para las tres).
+Las demás se lanzan con `--fase mascara|general|largo` (o `--fase todo` para todas).
 
 Nombres de las variantes: a2c, dqn, qrdqn, ppoplain = SIN máscara;
 a2cmask, dqnmask, qrdqnmask, ppo = CON máscara (ppo es MaskablePPO). Detalles en mascara.py.
@@ -36,7 +37,8 @@ Estructura esperada:
         largo/                  <- lo mismo (models/results, logs, results) para la fase larga
 
 Ejemplos:
-    python main.py                                             # fase "mascara" completa (48 modelos)
+    python main.py                                             # fase "mascara_larga" completa (48 modelos, 5M)
+    python main.py --curriculum no                             # solo sin curriculum (24 modelos)
     python main.py --fase largo                                # solo la fase larga
     python main.py --timesteps 50000 --episodes 20 --seeds 0   # prueba corta de la fase "mascara"
     python main.py --algos ppo dqn --rewards raw --obs log2 one_hot   # compara observaciones
@@ -76,6 +78,10 @@ RECOMPENSAS = ["raw", "combined"]
 # Fases que se ejecutan con `python main.py`. Cada una se entrena, se evalúa y se
 # dibuja dentro de su propia carpeta ("." = la carpeta del proyecto).
 FASES = [
+    {"nombre": "mascara_larga", "carpeta": "mascara_larga",
+     "algos": ["a2c", "a2cmask", "dqn", "dqnmask", "qrdqn", "qrdqnmask", "ppoplain", "ppo"],
+     "rewards": ["raw"],
+     "timesteps": 5_000_000, "eval_freq": 250_000},
     {"nombre": "mascara", "carpeta": "mascara",
      "algos": ["a2c", "a2cmask", "dqn", "dqnmask", "qrdqn", "qrdqnmask", "ppoplain", "ppo"],
      "rewards": ["raw"],
@@ -257,9 +263,9 @@ def main():
         description="Entrena, evalúa y dibuja: todos los algoritmos con ambas "
                     "recompensas, con y sin curriculum (fases general y larga)."
     )
-    parser.add_argument("--fase", choices=["todo", "mascara", "general", "largo"],
-                        default="mascara",
-                        help="Qué fase ejecutar (por defecto 'mascara'; 'todo' = las tres).")
+    parser.add_argument("--fase", choices=["todo", "mascara_larga", "mascara", "general", "largo"],
+                        default="mascara_larga",
+                        help="Qué fase ejecutar (por defecto 'mascara_larga'; 'todo' = todas).")
     parser.add_argument("--algos", nargs="+", choices=list(ALGORITMOS),
                         default=None,
                         help="Limita los algoritmos (por defecto, los de cada fase).")
