@@ -218,3 +218,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+logs/
+*.zip
+*.log
+*log.txt
+__pycache__/
+.venv/

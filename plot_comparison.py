@@ -109,6 +109,20 @@ def _rewards(resumen) -> List[str]:
     return [x for x in ORDEN_REWARDS if x in presentes]
 
 
+def rewards_completos(resumen) -> List[str]:
+    """Rewards para los que hay al menos un modelo de CADA algoritmo en CADA modo
+    (sin_curriculum / curriculum) presente. Un reward al que le falta algún
+    algoritmo o modo es una comparación incompleta y no se dibuja."""
+    algos = {r["algo"] for r in resumen}
+    modos = {r["modo"] for r in resumen}
+    completos = []
+    for rw in _rewards(resumen):
+        if all(any(r["algo"] == a and r["modo"] == m and r["reward"] == rw
+                   for r in resumen) for a in algos for m in modos):
+            completos.append(rw)
+    return completos
+
+
 def _media_std(resumen, algo, modo, reward):
     """Media de la recompensa de evaluación de las filas (semillas) de una
     combinación. Barra de error: desviación entre semillas si hay varias; si
@@ -199,7 +213,8 @@ def plot_curva_aprendizaje(resumen, carpeta, carpeta_logs):
                 ax.set_xlabel("Pasos dentro de la última etapa")
             if j == 0:
                 ax.set_ylabel("Recompensa media de evaluación")
-            ax.legend(fontsize=7)
+            if ax.get_legend_handles_labels()[0]:
+                ax.legend(fontsize=7)
 
     if not hay_alguna:
         plt.close(fig)
@@ -258,7 +273,8 @@ def plot_comparacion_por_curriculum(resumen, carpeta):
     rewards = _rewards(resumen)
     modos = [m for m in MODOS if any(r["modo"] == m for r in resumen)]
 
-    if not algoritmos or not rewards:
+    if not algoritmos or len(rewards) < 2:
+        print("  [skip] comparacion_por_curriculum.png: hace falta más de un reward completo")
         return
 
     fig, axes = plt.subplots(1, len(modos), squeeze=False, sharey=True,
@@ -293,12 +309,24 @@ def plot_comparacion_por_curriculum(resumen, carpeta):
 # ============================================================
 
 def generar_plots(ruta_resumen: str, ruta_episodios: str, outdir: str,
-                  carpeta_logs: str = "logs"):
+                  carpeta_logs: str = "logs", incluir_incompletos: bool = False):
     """Carga el resumen y genera las 3 gráficas en `outdir`.
     `ruta_episodios` ya no se usa; se mantiene para no cambiar main.py."""
     print("Cargando CSV...")
     resumen = enriquecer(cargar_resumen(ruta_resumen))
     print(f"  variantes en resumen: {len(resumen)}")
+
+    if not incluir_incompletos:
+        completos = rewards_completos(resumen)
+        omitidos = [x for x in _rewards(resumen) if x not in completos]
+        if omitidos:
+            print(f"  rewards incompletos, no se dibujan: {omitidos} "
+                  f"(usa --incluir-incompletos para verlos)")
+        resumen = [r for r in resumen if r["reward"] in completos]
+        if not resumen:
+            print("  [aviso] ningún reward tiene todos los algoritmos y modos; "
+                  "no hay nada que dibujar.")
+            return
 
     os.makedirs(outdir, exist_ok=True)
 
@@ -320,9 +348,11 @@ def main():
                     help="Carpeta con los logs de entrenamiento (TensorBoard).")
     ap.add_argument("--outdir", type=str,
                     default=os.path.join(CARPETA_RESULTS, "plots"))
+    ap.add_argument("--incluir-incompletos", action="store_true",
+                    help="Dibuja también los rewards a los que les faltan algoritmos o modos.")
     args = ap.parse_args()
 
-    generar_plots(args.summary, "", args.outdir, args.logs)
+    generar_plots(args.summary, "", args.outdir, args.logs, args.incluir_incompletos)
 
 
 if __name__ == "__main__":
